@@ -1,0 +1,21 @@
+name: Pull Docker Image
+on:
+  workflow_dispatch:
+    inputs:
+      image:
+        description: '输入镜像名 (例如 alpine:latest)'
+        required: true
+        default: 'alpine:latest'
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Pull and Save
+        run: |
+          docker pull ${{ github.event.inputs.image }}
+          docker save -o image.tar ${{ github.event.inputs.image }}
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-image
+          path: image.tar
