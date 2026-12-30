@@ -8,29 +8,83 @@ on:
         required: true
         default: 'https://developers.openai.com/codex/guides/agents-md'
 
+permissions:
+  contents: read
+
 jobs:
   snapshot:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
-      - name: Install monolith
+      # ---------- 1. 安装 monolith（自解析资产名 + 双重校验） ----------
+      - name: Try install monolith
+        id: install
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          curl -sSL -o /tmp/monolith \
-            https://github.com/Y2Z/monolith/releases/latest/download/monolith-gnu-linux-x86_64
-          sudo install -m755 /tmp/monolith /usr/local/bin/monolith
+          mkdir -p /tmp/mono
+
+          echo "=== 该 release 的资产清单 ==="
+          gh api repos/Y2Z/monolith/releases/latest --jq '.assets[].name' || true
+
+          gh release download --repo Y2Z/monolith \
+            --pattern '*linux*x86_64*' --dir /tmp/mono --clobber
+          ls -lh /tmp/mono
+
+          BIN=$(find /tmp/mono -maxdepth 1 -type f ! -name '*.zip' ! -name '*.gz' ! -name '*.tgz' | head -n1 || true)
+          if [ -z "${BIN:-}" ]; then
+            for f in /tmp/mono/*.zip;    do [ -e "$f" ] && unzip -oq "$f" -d /tmp/mono; done
+            for f in /tmp/mono/*.tar.gz; do [ -e "$f" ] && tar -xzf "$f" -C /tmp/mono; done
+            BIN=$(find /tmp/mono -type f -perm -u+x ! -name '*.zip' ! -name '*.gz' | head -n1 || true)
+          fi
+
+          echo "候选文件: $BIN"
+          file "$BIN"
+          file "$BIN" | grep -q ELF          # 不是 ELF 就直接失败
+          sudo install -m755 "$BIN" /usr/local/bin/monolith
           monolith --version
 
-      - name: Snapshot
+      # ---------- 2. 抓取（原生二进制） ----------
+      - name: Snapshot (native)
+        if: steps.install.outcome == 'success'
         env:
           TARGET: ${{ inputs.url }}
         run: |
           set -euo pipefail
-          monolith -s -t 90 "$TARGET" -o page.html
-          test -s page.html || { echo "::error::未生成 page.html"; exit 1; }
+          monolith "$TARGET" -o page.html
+          test -s page.html
           ls -lh page.html
-          echo "外部链接残留数: $(grep -c 'src="http' page.html || true)"
 
+      # ---------- 2'. 抓取（原生失败则走 Docker，绕开资产命名问题） ----------
+      - name: Snapshot (docker fallback)
+        if: steps.install.outcome == 'failure'
+        env:
+          TARGET: ${{ inputs.url }}
+        run: |
+          set -euo pipefail
+          echo "原生安装失败，改用 Docker 镜像"
+          docker run --rm -v "$PWD:/work" -w /work y2z/monolith \
+            "$TARGET" -o page.html
+          test -s page.html
+          ls -lh page.html
+
+      # ---------- 3. 体检 ----------
+      - name: Verify
+        run: |
+          set -euo pipefail
+          test -s page.html || { echo "::error::没有产出 page.html"; exit 1; }
+
+          SIZE=$(stat -c%s page.html)
+          echo "文件大小: $((SIZE / 1024)) KB"
+          [ "$SIZE" -gt 20480 ] || { echo "::error::文件过小，疑似抓到空壳"; exit 1; }
+
+          echo "残留外链数: $(grep -Eo 'src="https?://' page.html | wc -l)"
+          echo "内联资源数: $(grep -Eo 'data:[a-z]+/' page.html | wc -l)"
+          echo "首行: $(head -c 120 page.html)"
+
+      # ---------- 4. 上传成品 ----------
       - uses: actions/upload-artifact@v4
         with:
           name: snapshot
