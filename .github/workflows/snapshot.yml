@@ -70,7 +70,42 @@ jobs:
           test -s page.html
           ls -lh page.html
 
-      # ---------- 3. 体检 ----------
+      # ---------- 3. 去掉导致抖动/回顶的脚本 ----------
+      - name: Strip scripts
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import re, pathlib
+
+          p = pathlib.Path("page.html")
+          html = p.read_text(encoding="utf-8", errors="ignore")
+          before = len(html)
+
+          # 1) 删掉所有 <script>：成对、外链、自闭合三种写法
+          html = re.sub(r"<script\b[^>]*>.*?</script>", "", html, flags=re.S | re.I)
+          html = re.sub(r"<script\b[^>]*/>", "", html, flags=re.I)
+          html = re.sub(r"<script\b[^>]*>(?!.*?</script>)", "", html, flags=re.I | re.S)
+
+          # 2) 删掉 Astro 视图过渡与模块预加载
+          html = re.sub(r"<meta[^>]*astro-view-transitions[^>]*>", "", html, flags=re.I)
+          html = re.sub(r'<link[^>]*rel="modulepreload"[^>]*>', "", html, flags=re.I)
+
+          # 3) 关平滑滚动 + 禁用滚动锚定（治"图片/字体加载后自己往上跳"）
+          html = html.replace(
+              "</head>",
+              "<style>html{scroll-behavior:auto!important}"
+              "body{overflow-anchor:none!important}</style></head>",
+              1,
+          )
+
+          p.write_text(html, encoding="utf-8")
+          print(f"清理完成: {before} -> {len(html)} 字节")
+          PY
+
+          echo "剩余 <script 数量: $(grep -c '<script' page.html || true)"
+          grep -q '<body' page.html || { echo "::error::清理把 body 弄丢了"; exit 1; }
+
+      # ---------- 4. 体检 ----------
       - name: Verify
         run: |
           set -euo pipefail
@@ -82,9 +117,10 @@ jobs:
 
           echo "残留外链数: $(grep -Eo 'src="https?://' page.html | wc -l)"
           echo "内联资源数: $(grep -Eo 'data:[a-z]+/' page.html | wc -l)"
+          echo "剩余 script: $(grep -c '<script' page.html || true)"
           echo "首行: $(head -c 120 page.html)"
 
-      # ---------- 4. 上传成品 ----------
+      # ---------- 5. 上传成品 ----------
       - uses: actions/upload-artifact@v4
         with:
           name: snapshot
