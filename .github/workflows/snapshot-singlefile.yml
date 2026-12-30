@@ -7,10 +7,6 @@ on:
         description: '要快照的 URL'
         required: true
         default: 'https://developers.openai.com/codex/guides/agents-md'
-      keep_scripts:
-        description: '保留脚本（true/false，false 体积更小）'
-        required: false
-        default: 'true'
 
 permissions:
   contents: read
@@ -24,7 +20,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 15          # 防止卡死在 Chrome 启动上白烧额度
+    timeout-minutes: 15
     steps:
       - uses: actions/setup-node@v4
         with:
@@ -32,35 +28,39 @@ jobs:
 
       - name: Install deps
         run: |
+          set -euo pipefail
           npm init -y >/dev/null
           npm i --no-audit --no-fund single-file-cli puppeteer
           npx puppeteer browsers install chrome
 
-      - name: Resolve Chrome path
+      - name: Resolve Chrome
         id: chrome
         run: |
+          set -euo pipefail
           P=$(node -e "console.log(require('puppeteer').executablePath())")
-          echo "找到 Chrome: $P"
-          test -x "$P" || { echo "::error::Chrome 路径无效"; exit 1; }
+          test -x "$P" || { echo "::error::Chrome 不可执行: $P"; exit 1; }
           echo "path=$P" >> "$GITHUB_OUTPUT"
 
       - name: Snapshot
         env:
           TARGET: ${{ inputs.url }}
           CHROME: ${{ steps.chrome.outputs.path }}
-          KEEP: ${{ inputs.keep_scripts }}
         run: |
+          set -euo pipefail
           mkdir -p site
           npx --no-install single-file \
             --browser-executable-path="$CHROME" \
-            --browser-args='["--no-sandbox","--disable-dev-shm-usage","--disable-gpu"]' \
-            --remove-scripts=$([ "$KEEP" = "false" ] && echo true || echo false) \
+            --browser-arg=--no-sandbox \
+            --browser-arg=--disable-dev-shm-usage \
+            --browser-arg=--disable-gpu \
+            --browser-wait-until=networkIdle \
+            --browser-wait-delay=1500 \
+            --browser-capture-max-time=120000 \
             "$TARGET" site/index.html
 
           SIZE=$(stat -c%s site/index.html)
-          echo "输出大小: $((SIZE/1024)) KB"
-          # 小于 50KB 基本说明抓到的是空壳，直接失败，别浪费一次部署
-          [ "$SIZE" -gt 51200 ] || { echo "::error::输出过小，疑似未渲染完成"; exit 1; }
+          echo "输出: $((SIZE/1024)) KB"
+          [ "$SIZE" -gt 51200 ] || { echo "::error::输出过小，疑似空壳"; exit 1; }
 
       - uses: actions/upload-pages-artifact@v3
         with:
