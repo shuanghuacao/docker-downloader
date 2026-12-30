@@ -1,4 +1,4 @@
-name: snapshot-singlefile
+name: snapshot
 
 on:
   workflow_dispatch:
@@ -8,17 +8,8 @@ on:
         required: true
         default: 'https://developers.openai.com/codex/guides/agents-md'
 
-permissions:
-  contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: pages
-  cancel-in-progress: true
-
 jobs:
-  build:
+  snapshot:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -33,45 +24,21 @@ jobs:
           npm i --no-audit --no-fund single-file-cli puppeteer
           npx puppeteer browsers install chrome
 
-      - name: Resolve Chrome
-        id: chrome
-        run: |
-          set -euo pipefail
-          P=$(node -e "console.log(require('puppeteer').executablePath())")
-          test -x "$P" || { echo "::error::Chrome 不可执行: $P"; exit 1; }
-          echo "path=$P" >> "$GITHUB_OUTPUT"
-
       - name: Snapshot
         env:
           TARGET: ${{ inputs.url }}
-          CHROME: ${{ steps.chrome.outputs.path }}
         run: |
           set -euo pipefail
-          mkdir -p site
+          CHROME=$(node -e "console.log(require('puppeteer').executablePath())")
           npx --no-install single-file \
             --browser-executable-path="$CHROME" \
             --browser-arg=--no-sandbox \
             --browser-arg=--disable-dev-shm-usage \
-            --browser-arg=--disable-gpu \
-            --browser-wait-until=networkIdle \
             --browser-wait-delay=1500 \
-            --browser-capture-max-time=120000 \
-            "$TARGET" site/index.html
+            "$TARGET" page.html
+          ls -lh page.html
 
-          SIZE=$(stat -c%s site/index.html)
-          echo "输出: $((SIZE/1024)) KB"
-          [ "$SIZE" -gt 51200 ] || { echo "::error::输出过小，疑似空壳"; exit 1; }
-
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-artifact@v4
         with:
-          path: site
-
-  deploy:
-    needs: build
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - id: deployment
-        uses: actions/deploy-pages@v4
+          name: snapshot
+          path: page.html
