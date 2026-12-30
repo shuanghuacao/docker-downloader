@@ -1,0 +1,60 @@
+name: fetch-page
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: '要抓取的页面 URL'
+        required: true
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch
+        env:
+          TARGET: ${{ inputs.url }}
+        run: |
+          mkdir -p site
+          curl -sSL --compressed --max-time 60 \
+            -A 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36' \
+            "$TARGET" -o site/index.html
+          ls -lh site/index.html
+
+      - name: Fix relative assets
+        env:
+          TARGET: ${{ inputs.url }}
+        run: |
+          python3 - "$TARGET" <<'PY'
+          import sys, pathlib
+          url = sys.argv[1]
+          p = pathlib.Path("site/index.html")
+          html = p.read_text(encoding="utf-8", errors="ignore")
+          # 注入 <base>，让相对路径的 CSS/图片仍指向原站
+          if "<head>" in html:
+              html = html.replace("<head>", f'<head><base href="{url}">', 1)
+          else:
+              html = f'<!DOCTYPE html><base href="{url}">' + html
+          p.write_text(html, encoding="utf-8")
+          print("size:", p.stat().st_size)
+          PY
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: fetch
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
