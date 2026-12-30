@@ -1,0 +1,38 @@
+name: snapshot
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: '要快照的 URL'
+        required: true
+        default: 'https://developers.openai.com/codex/guides/agents-md'
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Install monolith
+        run: |
+          set -euo pipefail
+          curl -sSL -o /tmp/monolith \
+            https://github.com/Y2Z/monolith/releases/latest/download/monolith-gnu-linux-x86_64
+          sudo install -m755 /tmp/monolith /usr/local/bin/monolith
+          monolith --version
+
+      - name: Snapshot
+        env:
+          TARGET: ${{ inputs.url }}
+        run: |
+          set -euo pipefail
+          monolith -s -t 90 "$TARGET" -o page.html
+          test -s page.html || { echo "::error::未生成 page.html"; exit 1; }
+          ls -lh page.html
+          echo "外部链接残留数: $(grep -c 'src="http' page.html || true)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snapshot
+          path: page.html
+          retention-days: 30
